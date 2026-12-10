@@ -1,0 +1,1 @@
+"""Resume shortlisting service."""

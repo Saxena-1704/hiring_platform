@@ -1,0 +1,2 @@
+# Separate LiveKit interview-agent service dependency.
+livekit-agents==1.9.1

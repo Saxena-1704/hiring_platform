@@ -1,0 +1,32 @@
+
+# Backend
+fastapi
+uvicorn[standard]
+
+# Database
+sqlalchemy
+psycopg[binary]
+alembic
+
+# Authentication & Security
+python-jose[cryptography]
+passlib[bcrypt]
+bcrypt
+email-validator
+
+# Data Validation
+pydantic
+pydantic-settings
+
+# Environment Variables
+python-dotenv
+
+# AI / Resume Processing
+
+
+# Utilities
+httpx
+python-multipart
+pypdf
+python-docx
+groq
