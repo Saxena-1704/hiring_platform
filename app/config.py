@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     livekit_api_secret: str | None = Field(default=None, validation_alias="LIVEKIT_API_SECRET")
     livekit_agent_name: str = Field(default="hiring-interviewer", validation_alias="LIVEKIT_AGENT_NAME")
     livekit_token_ttl_seconds: int = Field(default=300, validation_alias="LIVEKIT_TOKEN_TTL_SECONDS")
+    internal_api_secret: str | None = Field(default=None, validation_alias="INTERNAL_API_SECRET")
     livekit_dev_bypass_start_window: bool = Field(
         default=False,
         validation_alias="LIVEKIT_DEV_BYPASS_START_WINDOW",

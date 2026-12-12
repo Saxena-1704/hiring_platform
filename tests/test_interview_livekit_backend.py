@@ -135,7 +135,7 @@ class DispatchClient:
 
 def test_schedule_finalizes_plan_and_application_status():
     job = Job(job_id=4, organization_id=8, title="Backend Engineer", description="Build APIs", requirements={"skills": ["Python"]})
-    application = Application(application_id=10, job_id=4, status="shortlisted")
+    application = Application(application_id=10, job_id=4, candidate_id=22, resume_id=9, status="shortlisted")
     application.job = job
     application.interview = None
     interviewer = AIInterviewer(ai_interviewer_id=5, organization_id=8, is_active=True)
@@ -316,4 +316,50 @@ def test_join_webhook_transition_is_candidate_only_and_idempotent():
 
     interview.status = "scheduled"
     assert not handle_candidate_join(db, "interview-99", "agent-identity", NOW)
+
+
+def test_schedule_falls_back_to_rule_based_when_groq_generation_fails(monkeypatch):
+    from app.services import interview_service
+    from app.services.question_planner import GroqQuestionGenerator, QuestionPlanningError
+
+    job = Job(job_id=4, organization_id=8, title="Backend Engineer", description="Build APIs", requirements={"skills": ["Python"]})
+    application = Application(application_id=10, job_id=4, candidate_id=22, resume_id=9, status="shortlisted")
+    application.job = job
+    application.interview = None
+    interviewer = AIInterviewer(
+        ai_interviewer_id=5,
+        organization_id=8,
+        is_active=True,
+        model_provider="groq",
+        model_name="test-model",
+        configuration={"temperature": 0.1},
+    )
+    monkeypatch.setattr(
+        interview_service,
+        "get_settings",
+        lambda: Settings(groq_api_key="test-key", groq_model="test-model"),
+    )
+
+    def fail(self, interview_config, count):
+        raise QuestionPlanningError("provider unavailable")
+
+    monkeypatch.setattr(GroqQuestionGenerator, "generate", fail)
+    db = FakeDB(application, interviewer)
+
+    result = schedule_interview(
+        db,
+        10,
+        recruiter_user(),
+        InterviewScheduleRequest(
+            ai_interviewer_id=5,
+            scheduled_at=NOW,
+            duration_minutes=30,
+            interview_type="technical",
+            recruiter_questions=["Describe a production incident."],
+            topics=["distributed systems"],
+        ),
+    )
+
+    assert result.question_plan["questions"][0]["source"] == "recruiter"
+    assert application.status == "interview_scheduled"
 

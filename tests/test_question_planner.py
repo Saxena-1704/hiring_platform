@@ -1,9 +1,17 @@
 """Tests for the provider-independent question planner."""
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
 from app.schemas.interview import InterviewConfig, QuestionPlanItem
-from app.services.question_planner import QuestionGenerator, QuestionPlanner, QuestionPlanningError
+from app.services.question_planner import (
+    GroqQuestionGenerator,
+    QuestionGenerator,
+    QuestionPlanner,
+    QuestionPlanningError,
+)
 
 
 def config(**overrides) -> InterviewConfig:
@@ -82,6 +90,40 @@ def test_planner_always_keeps_recruiter_questions_even_when_they_exceed_target()
 
     assert [question.text for question in interview_plan.questions] == ["Q1", "Q2", "Q3"]
     assert generator.calls == [0]
+
+
+def test_planner_adds_resume_questions_even_when_recruiter_fills_target() -> None:
+    generator = DeterministicGenerator([
+        generated_question("generated-1", "How did you build the workflow in your project?"),
+        generated_question("generated-2", "What is JWT and how does it work?"),
+    ])
+    interview_plan = QuestionPlanner(generator).plan(
+        config(
+            duration_minutes=8,
+            recruiter_questions=["Q1"],
+            candidate_context={"skills": ["LangChain", "Python"], "projects": ["RAG workflow"]},
+        )
+    )
+
+    assert [question.source for question in interview_plan.questions] == ["recruiter", "ai_generated"]
+    assert generator.calls == [1]
+    assert interview_plan.questions[1].text.startswith("How did you build")
+
+
+def test_rule_based_generator_uses_resume_project_details() -> None:
+    interview_plan = QuestionPlanner().plan(
+        config(
+            duration_minutes=16,
+            recruiter_questions=[],
+            candidate_context={
+                "skills": ["LangChain", "FastAPI"],
+                "project_details": ["RAG workflow | stack: LangChain, Pinecone | Built doc QA pipeline"],
+            },
+        )
+    )
+    texts = [q.text for q in interview_plan.questions]
+    assert any("How did you build" in t and "RAG workflow" in t for t in texts)
+    assert any("JWT" in t or "LangChain" in t or "context" in t.lower() for t in texts)
 
 
 def test_default_generator_uses_topics_and_job_requirements() -> None:
@@ -177,3 +219,61 @@ def test_planner_converts_provider_failures_to_planning_error() -> None:
 
     with pytest.raises(QuestionPlanningError):
         QuestionPlanner(FailingGenerator()).plan(config(duration_minutes=8))
+
+
+class FakeGroqClient:
+    def __init__(self, content: str | None) -> None:
+        self.calls: list[dict] = []
+        completions = SimpleNamespace(create=self._create)
+        self._content = content
+        self.chat = SimpleNamespace(completions=completions)
+
+    def _create(self, **kwargs):
+        self.calls.append(kwargs)
+        message = SimpleNamespace(content=self._content)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+
+def test_groq_generator_validates_and_normalizes_questions() -> None:
+    content = json.dumps(
+        {
+            "questions": [
+                {
+                    "text": "Tell me about a difficult migration you led.",
+                    "competency": "delivery",
+                    "expected_answer_topics": ["migration", "trade-offs"],
+                }
+            ]
+        }
+    )
+    client = FakeGroqClient(content)
+    generator = GroqQuestionGenerator(client=client, model="test-model", temperature=0.2)
+
+    questions = generator.generate(
+        config(
+            candidate_context={
+                "professional_summary": "Backend engineer with 6 years of experience.",
+                "skills": ["Python", "PostgreSQL"],
+                "recent_roles": ["Senior Engineer at Acme"],
+                "projects": ["Led a zero-downtime migration"],
+            }
+        ),
+        1,
+    )
+
+    assert len(questions) == 1
+    assert questions[0].source == "ai_generated"
+    assert questions[0].question_id == "ai-1"
+    assert questions[0].sequence == 1
+    assert questions[0].expected_answer_topics == ["migration", "trade-offs"]
+    call = client.calls[0]
+    assert call["response_format"] == {"type": "json_object"}
+    assert call["temperature"] == 0.2
+    assert "zero-downtime migration" in call["messages"][1]["content"]
+
+
+def test_groq_generator_rejects_invalid_json() -> None:
+    generator = GroqQuestionGenerator(client=FakeGroqClient("not-json"), model="test-model")
+
+    with pytest.raises(QuestionPlanningError, match="invalid question JSON"):
+        generator.generate(config(), 1)

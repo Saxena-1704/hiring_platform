@@ -10,6 +10,7 @@ InterviewType = Literal["technical", "behavioral", "mixed", "custom"]
 QuestionSource = Literal["recruiter", "ai_generated"]
 Speaker = Literal["agent", "candidate"]
 InterviewActionType = Literal["ask", "follow_up", "clarify", "next_question", "end"]
+Recommendation = Literal["strongly_recommend", "recommend", "neutral", "not_recommend"]
 
 
 def _validate_non_blank_string(value: str) -> str:
@@ -32,6 +33,26 @@ def _validate_non_blank(values: list[str]) -> list[str]:
     return values
 
 
+class CandidateContext(BaseModel):
+    """Provider-neutral candidate details used to tailor generated questions.
+
+    This is a compact projection of the parsed resume so planners can ask
+    resume-aware questions without depending on the resume ORM model.
+    """
+
+    professional_summary: str | None = None
+    skills: list[str] = Field(default_factory=list, max_length=200)
+    recent_roles: list[str] = Field(default_factory=list, max_length=50)
+    projects: list[str] = Field(default_factory=list, max_length=50)
+    project_details: list[str] = Field(default_factory=list, max_length=50)
+    experience_highlights: list[str] = Field(default_factory=list, max_length=50)
+
+    _validate_lists = field_validator(
+        "skills", "recent_roles", "projects", "project_details", "experience_highlights"
+    )(_validate_non_blank)
+    _validate_summary = field_validator("professional_summary")(_validate_optional_non_blank_string)
+
+
 class InterviewConfig(BaseModel):
     """Inputs used to create an interview question plan.
 
@@ -45,6 +66,7 @@ class InterviewConfig(BaseModel):
     interview_type: InterviewType
     recruiter_questions: list[str] = Field(default_factory=list, max_length=100)
     topics: list[str] = Field(default_factory=list, max_length=100)
+    candidate_context: CandidateContext | None = None
 
     _validate_recruiter_questions = field_validator("recruiter_questions")(_validate_non_blank)
     _validate_topics = field_validator("topics")(_validate_non_blank)
@@ -185,6 +207,35 @@ class TranscriptTurn(BaseModel):
 
     _validate_text = field_validator("text")(_validate_non_blank_string)
     _validate_question_id = field_validator("question_id")(_validate_non_blank_string)
+
+
+class InterviewEvaluationPayload(BaseModel):
+    """Structured post-interview evaluation produced by the LiveKit agent."""
+
+    score: float | None = Field(default=None, ge=0, le=100)
+    strengths: list[str] = Field(default_factory=list)
+    weaknesses: list[str] = Field(default_factory=list)
+    recommendation: Recommendation | None = None
+    feedback: str | None = None
+
+
+class SessionReportRequest(BaseModel):
+    """Session artifact posted by the LiveKit agent when the interview ends."""
+
+    transcript: list[TranscriptTurn] = Field(default_factory=list)
+    session_report: dict[str, Any] | None = None
+    failed: bool = False
+    failed_reason: str | None = Field(default=None, min_length=1, max_length=2_000)
+    completed: bool = False
+    ended_at: datetime | None = None
+    evaluation: InterviewEvaluationPayload | None = None
+
+    @field_validator("ended_at")
+    @classmethod
+    def require_timezone(cls, value: datetime | None) -> datetime | None:
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("ended_at must be timezone-aware")
+        return value
 
 
 class JobContext(BaseModel):

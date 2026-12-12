@@ -1,4 +1,4 @@
-"""Request and response schemas for application management."""
+﻿"""Request and response schemas for application management."""
 
 from datetime import datetime
 from typing import Literal
@@ -25,6 +25,7 @@ class BulkApplicationCreate(BaseModel):
 
 class InvitationAcceptance(BaseModel):
     token: str = Field(min_length=16, max_length=512)
+    resume_id: int = Field(ge=1)
 
 
 class ApplicationStatusUpdate(BaseModel):
@@ -58,8 +59,14 @@ class RecruiterApplicationResponse(ApplicationResponse):
     interview: CandidateInterviewSummary | None = None
 
 
+class ApplicationCreateResponse(RecruiterApplicationResponse):
+    """Create response that may include a one-time invitation token for invited candidates."""
+
+    invitation_token: str | None = None
+
+
 class BulkApplicationResult(BaseModel):
-    application: ApplicationResponse | None = None
+    application: ApplicationCreateResponse | None = None
     candidate_email: EmailStr
     error: str | None = None
 

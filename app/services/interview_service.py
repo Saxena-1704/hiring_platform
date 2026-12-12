@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import json
 import logging
 from typing import Any, Protocol
@@ -14,18 +15,29 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.models.ai_interviewer import AIInterviewer
 from app.models.application import Application
+from app.models.evaluation import Evaluation
 from app.models.interview import Interview
+from app.models.interview_transcript import InterviewTranscript
 from app.models.job import Job
 from app.models.organization_member import OrganizationMember
+from app.models.resume_parse_run import ResumeParseRun
 from app.models.user import User
 from app.schemas.interview import (
+    CandidateContext,
     InterviewConfig,
     InterviewScheduleRequest,
     JobContext,
     LiveKitStartResponse,
     QuestionPlan,
+    SessionReportRequest,
 )
-from app.services.question_planner import QuestionPlanner
+from app.schemas.resume import ParsedResume
+from app.services.question_planner import (
+    GroqQuestionGenerator,
+    QuestionPlanner,
+    QuestionPlanningError,
+    RuleBasedQuestionGenerator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +66,113 @@ def _recruiter_id(user: User) -> int:
     return user.recruiter.recruiter_id
 
 
+def _safe_relationship(instance: Any, name: str) -> Any:
+    try:
+        return getattr(instance, name, None)
+    except Exception:
+        return None
+
+
+def _candidate_context(db: Session, application: Any) -> CandidateContext | None:
+    resume_id = getattr(application, "resume_id", None)
+    if resume_id is None:
+        return None
+    parse_run = db.scalar(
+        select(ResumeParseRun)
+        .where(ResumeParseRun.resume_id == resume_id, ResumeParseRun.status == "completed")
+        .order_by(ResumeParseRun.parse_id.desc())
+    )
+    extracted = getattr(parse_run, "extracted_data", None) if parse_run is not None else None
+    if not extracted:
+        return None
+    try:
+        parsed = ParsedResume.model_validate(extracted)
+    except Exception:
+        logger.warning("Ignoring invalid parsed resume data: resume_id=%s", resume_id)
+        return None
+
+    recent_roles: list[str] = []
+    experience_highlights: list[str] = []
+    for experience in parsed.work_experience[:3]:
+        label = " at ".join(part for part in (experience.title, experience.organization) if part)
+        if label:
+            recent_roles.append(label)
+        detail_parts = [part for part in (experience.description,) if part]
+        detail_parts.extend((experience.responsibilities or [])[:2])
+        detail_parts.extend((experience.achievements or [])[:1])
+        detail = "; ".join(part.strip() for part in detail_parts if part and part.strip())
+        if label and detail:
+            experience_highlights.append(f"{label}: {detail[:280]}")
+        elif detail:
+            experience_highlights.append(detail[:280])
+    projects = [project.name for project in parsed.projects[:4] if project.name]
+    project_details: list[str] = []
+    for project in parsed.projects[:4]:
+        name = (project.name or "").strip()
+        stack = ", ".join(item.strip() for item in (project.technology_stack or [])[:6] if item and item.strip())
+        desc = (project.description or "").strip()
+        bits = [name] if name else []
+        if stack:
+            bits.append(f"stack: {stack}")
+        if desc:
+            bits.append(desc[:260])
+        if bits:
+            project_details.append(" | ".join(bits))
+    context = CandidateContext(
+        professional_summary=parsed.professional_summary,
+        skills=parsed.skills[:20],
+        recent_roles=recent_roles,
+        projects=projects,
+        project_details=project_details,
+        experience_highlights=experience_highlights,
+    )
+    if not any((context.professional_summary, context.skills, context.recent_roles, context.projects, context.project_details, context.experience_highlights)):
+        return None
+    return context
+
+
+def _candidate_summary_text(context: CandidateContext | None) -> str | None:
+    if context is None:
+        return None
+    parts: list[str] = []
+    if context.professional_summary:
+        parts.append(context.professional_summary)
+    if context.skills:
+        parts.append("Skills: " + ", ".join(context.skills[:12]))
+    if context.recent_roles:
+        parts.append("Recent roles: " + "; ".join(context.recent_roles[:2]))
+    if context.project_details:
+        parts.append("Projects: " + " ;; ".join(context.project_details[:2]))
+    elif context.projects:
+        parts.append("Projects: " + ", ".join(context.projects[:3]))
+    return " | ".join(parts) or None
+
+
+def _select_generator(interviewer: AIInterviewer) -> Any:
+    settings = get_settings()
+    configuration = interviewer.configuration or {}
+    provider = (interviewer.model_provider or "").strip().lower()
+    if provider == "groq" and settings.groq_api_key and settings.groq_model:
+        try:
+            temperature = float(configuration.get("temperature", 0.4))
+        except (TypeError, ValueError):
+            temperature = 0.4
+        return GroqQuestionGenerator(
+            api_key=settings.groq_api_key,
+            model=interviewer.model_name or settings.groq_model,
+            temperature=temperature,
+        )
+    return RuleBasedQuestionGenerator()
+
+
+def _plan_interview(config: InterviewConfig, interviewer: AIInterviewer) -> QuestionPlan:
+    try:
+        return QuestionPlanner(_select_generator(interviewer)).plan(config)
+    except QuestionPlanningError:
+        logger.warning("Question generation failed; falling back to rule-based planning")
+        return QuestionPlanner(RuleBasedQuestionGenerator()).plan(config)
+
+
 def schedule_interview(db: Session, application_id: int, current_user: User, data: InterviewScheduleRequest) -> Interview:
     recruiter_id = _recruiter_id(current_user)
     application = db.scalar(
@@ -70,6 +189,8 @@ def schedule_interview(db: Session, application_id: int, current_user: User, dat
         raise HTTPException(status_code=404, detail="Application not found")
     if application.status != "shortlisted":
         raise HTTPException(status_code=409, detail="Application is not eligible for interview scheduling")
+    if application.resume_id is None or application.candidate_id is None:
+        raise HTTPException(status_code=409, detail="Application must have an accepted candidate resume before scheduling")
     if application.interview is not None:
         raise HTTPException(status_code=409, detail="Application already has an interview")
 
@@ -94,9 +215,10 @@ def schedule_interview(db: Session, application_id: int, current_user: User, dat
         interview_type=data.interview_type,
         recruiter_questions=data.recruiter_questions,
         topics=data.topics,
+        candidate_context=_candidate_context(db, application),
     )
     try:
-        plan = QuestionPlanner().plan(config)
+        plan = _plan_interview(config, interviewer)
         interview = Interview(
             application_id=application.application_id,
             ai_interviewer_id=interviewer.ai_interviewer_id,
@@ -202,12 +324,27 @@ def candidate_identity(candidate_id: int, interview_id: int) -> str:
     return f"candidate-{candidate_id}-interview-{interview_id}"
 
 
-def _metadata(interview: Interview, plan: QuestionPlan) -> str:
-    return json.dumps(
-        {"interview_id": interview.interview_id, "question_plan": plan.model_dump(mode="json")},
-        separators=(",", ":"),
-        sort_keys=True,
-    )
+def _metadata(
+    interview: Interview,
+    plan: QuestionPlan,
+    *,
+    interviewer: AIInterviewer | None = None,
+    candidate_summary: str | None = None,
+) -> str:
+    payload: dict[str, Any] = {
+        "interview_id": interview.interview_id,
+        "question_plan": plan.model_dump(mode="json"),
+        "duration_minutes": interview.duration_minutes,
+    }
+    if interviewer is not None:
+        configuration = interviewer.configuration or {}
+        payload["persona"] = interviewer.name
+        payload["system_prompt"] = interviewer.system_prompt
+        payload["voice"] = interviewer.voice
+        payload["max_follow_ups"] = configuration.get("max_follow_ups", 2)
+    if candidate_summary:
+        payload["candidate_summary"] = candidate_summary
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True, default=str)
 
 
 def _within_start_window(interview: Interview, now: datetime) -> bool:
@@ -398,7 +535,14 @@ async def start_candidate_interview(
         db.rollback()
         raise HTTPException(status_code=409, detail="Invalid LiveKit dispatch state")
 
-    plan_metadata = _metadata(interview, plan)
+    application = _safe_relationship(interview, "application")
+    candidate_context = _candidate_context(db, application) if application is not None else None
+    plan_metadata = _metadata(
+        interview,
+        plan,
+        interviewer=_safe_relationship(interview, "ai_interviewer"),
+        candidate_summary=_candidate_summary_text(candidate_context),
+    )
     if not replacing_dispatch:
         try:
             existing = await dispatch_client.list_dispatch(room_name)
@@ -479,3 +623,80 @@ def handle_candidate_join(
     interview.started_at = joined_at or datetime.now(timezone.utc)
     db.commit()
     return True
+
+
+def finalize_interview_session(
+    db: Session,
+    interview_id: int,
+    payload: SessionReportRequest,
+    *,
+    now: datetime | None = None,
+) -> Interview:
+    interview = db.scalar(
+        select(Interview).where(Interview.interview_id == interview_id).with_for_update()
+    )
+    if interview is None:
+        raise HTTPException(status_code=404, detail="Interview not found")
+
+    ended_at = payload.ended_at or now or datetime.now(timezone.utc)
+    transcript = db.scalar(
+        select(InterviewTranscript)
+        .where(InterviewTranscript.interview_id == interview_id)
+        .with_for_update()
+    )
+    if transcript is None:
+        transcript = InterviewTranscript(interview_id=interview_id)
+        db.add(transcript)
+    transcript.transcript = [turn.model_dump(mode="json") for turn in payload.transcript]
+    transcript.session_report = payload.session_report
+    transcript.failed = payload.failed
+    transcript.failed_reason = payload.failed_reason
+    transcript.duration_seconds = _report_duration(payload, interview, ended_at)
+
+    interview.ended_at = interview.ended_at or ended_at
+    if payload.failed:
+        interview.status = "failed"
+    else:
+        interview.status = "completed"
+        application = getattr(interview, "application", None)
+        if application is not None and application.status in {"interview_scheduled", "interview_completed"}:
+            application.status = "interview_completed"
+
+    if payload.evaluation is not None:
+        _upsert_evaluation(db, interview, payload.evaluation)
+
+    db.commit()
+    db.refresh(interview)
+    return interview
+
+
+def _report_duration(
+    payload: SessionReportRequest,
+    interview: Interview,
+    ended_at: datetime,
+) -> int | None:
+    if payload.session_report:
+        value = payload.session_report.get("duration")
+        if isinstance(value, (int, float)):
+            return int(value)
+        value = payload.session_report.get("duration_ms")
+        if isinstance(value, (int, float)):
+            return int(value / 1000)
+    if interview.started_at is not None:
+        started_at = interview.started_at
+        if started_at.tzinfo is None:
+            started_at = started_at.replace(tzinfo=timezone.utc)
+        return max(0, int((ended_at - started_at).total_seconds()))
+    return None
+
+
+def _upsert_evaluation(db: Session, interview: Interview, evaluation: Any) -> None:
+    record = db.scalar(select(Evaluation).where(Evaluation.interview_id == interview.interview_id))
+    if record is None:
+        record = Evaluation(interview_id=interview.interview_id)
+        db.add(record)
+    record.score = Decimal(str(evaluation.score)) if evaluation.score is not None else None
+    record.feedback = evaluation.feedback
+    record.strengths = evaluation.strengths
+    record.weaknesses = evaluation.weaknesses
+    record.recommendation = evaluation.recommendation

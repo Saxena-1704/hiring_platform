@@ -1,4 +1,4 @@
-"""Application management routes."""
+﻿"""Application management routes."""
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import FileResponse
@@ -10,7 +10,7 @@ from app.models.application import Application
 from app.models.organization_member import OrganizationMember
 from app.models.user import User
 from app.schemas.application import (
-    ApplicationCreate, ApplicationResponse, ApplicationStatusUpdate,
+    ApplicationCreate, ApplicationCreateResponse, ApplicationResponse, ApplicationStatusUpdate,
     BulkApplicationCreate, BulkApplicationResponse, CandidateApplicationResponse,
     InvitationAcceptance, RecruiterApplicationResponse,
 )
@@ -29,7 +29,7 @@ application_router = APIRouter(prefix="/applications", tags=["applications"])
 candidate_router = APIRouter(prefix="/candidate", tags=["candidate"])
 
 
-@job_router.post("", response_model=RecruiterApplicationResponse, status_code=status.HTTP_201_CREATED)
+@job_router.post("", response_model=ApplicationCreateResponse, status_code=status.HTTP_201_CREATED)
 def create(
     organization_id: int, job_id: int, data: ApplicationCreate,
     _membership: OrganizationMember = Depends(get_organization_member), db: Session = Depends(get_db),
@@ -56,7 +56,7 @@ def list_for_job(
 
 @application_router.post("/invitations/accept", response_model=CandidateApplicationResponse)
 def accept(data: InvitationAcceptance, current_user: User = Depends(require_roles("candidate")), db: Session = Depends(get_db)) -> Application:
-    return accept_invitation(db, current_user, data.token)
+    return accept_invitation(db, current_user, data.token, data.resume_id)
 
 
 @candidate_router.get("/applications", response_model=list[CandidateApplicationResponse])

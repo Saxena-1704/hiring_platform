@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from app.models.ai_interviewer import AIInterviewer
     from app.models.application import Application
     from app.models.evaluation import Evaluation
+    from app.models.interview_transcript import InterviewTranscript
 
 
 class Interview(Base):
@@ -42,3 +43,4 @@ class Interview(Base):
     application: Mapped["Application"] = relationship(back_populates="interview")
     ai_interviewer: Mapped["AIInterviewer"] = relationship(back_populates="interviews")
     evaluation: Mapped["Evaluation | None"] = relationship(back_populates="interview", uselist=False)
+    transcript: Mapped["InterviewTranscript | None"] = relationship(back_populates="interview", uselist=False)

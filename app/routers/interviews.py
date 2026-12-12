@@ -1,6 +1,7 @@
 """Interview scheduling and LiveKit session routes."""
 
 from datetime import datetime, timezone
+import hmac
 import logging
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
@@ -18,10 +19,12 @@ from app.schemas.interview import (
     LiveKitStartResponse,
     LiveKitWebhookResponse,
     RecruiterInterviewResponse,
+    SessionReportRequest,
 )
 from app.services.interview_service import (
     DispatchRejected,
     candidate_interview,
+    finalize_interview_session,
     handle_candidate_join,
     list_active_ai_interviewers,
     list_recruiter_interviews,
@@ -205,6 +208,22 @@ async def start(
         api = getattr(client, "_api", None)
         if api is not None:
             await api.aclose()
+
+
+@router.post("/{interview_id}/session-report")
+def session_report(
+    interview_id: int,
+    payload: SessionReportRequest,
+    x_internal_token: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    settings = get_settings()
+    if not settings.internal_api_secret:
+        raise HTTPException(status_code=503, detail="Internal session reporting is disabled")
+    if not x_internal_token or not hmac.compare_digest(x_internal_token, settings.internal_api_secret):
+        raise HTTPException(status_code=401, detail="Invalid internal token")
+    interview = finalize_interview_session(db, interview_id, payload)
+    return {"interview_id": interview.interview_id, "status": interview.status}
 
 
 @router.post("/livekit/webhook", response_model=LiveKitWebhookResponse)

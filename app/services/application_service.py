@@ -1,4 +1,4 @@
-"""Application management business logic."""
+﻿"""Application management business logic."""
 
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -50,45 +50,38 @@ def _candidate_by_email(db: Session, email: str) -> Candidate | None:
     )
 
 
-def _duplicate(db: Session, job_id: int, email: str, candidate_id: int | None) -> bool:
-    conditions = [Application.job_id == job_id]
-    if candidate_id is None:
-        conditions.append(func.lower(Application.invited_email) == email.lower())
-    else:
-        conditions.append(Application.candidate_id == candidate_id)
-    return db.scalar(select(Application.application_id).where(*conditions).limit(1)) is not None
+def _duplicate(db: Session, job_id: int, email: str) -> bool:
+    return db.scalar(
+        select(Application.application_id).where(
+            Application.job_id == job_id,
+            func.lower(Application.invited_email) == email.lower(),
+        ).limit(1)
+    ) is not None
 
 
 def create_application(db: Session, organization_id: int, job_id: int, data: ApplicationCreate) -> tuple[Application, str | None]:
     _job_or_404(db, organization_id, job_id)
     email = str(data.candidate_email).lower()
-    candidate = _candidate_by_email(db, email)
-    if _duplicate(db, job_id, email, candidate.candidate_id if candidate else None):
+    if _duplicate(db, job_id, email):
         raise HTTPException(status_code=409, detail="Candidate already has an application for this job")
-    if candidate and data.resume_id is not None:
-        resume = db.scalar(select(Resume).where(Resume.resume_id == data.resume_id, Resume.candidate_id == candidate.candidate_id))
-        if resume is None:
-            raise HTTPException(status_code=400, detail="Resume does not belong to the registered candidate")
-    if not candidate and data.resume_id is not None:
-        raise HTTPException(status_code=400, detail="Unregistered candidates cannot have a resume attached")
+    if data.resume_id is not None:
+        raise HTTPException(status_code=400, detail="Candidates must attach their own resume when accepting the invitation")
 
-    token = secrets.token_urlsafe(32) if candidate is None else None
+    token = secrets.token_urlsafe(32)
     application = Application(
         job_id=job_id,
-        candidate_id=candidate.candidate_id if candidate else None,
+        candidate_id=None,
         invited_email=email,
-        resume_id=data.resume_id if candidate else None,
-        status="applied" if candidate else "invited",
-        invitation_token_hash=_token_hash(token) if token else None,
-        invitation_expiry=datetime.now(timezone.utc) + timedelta(hours=72) if token else None,
+        resume_id=None,
+        status="invited",
+        invitation_token_hash=_token_hash(token),
+        invitation_expiry=datetime.now(timezone.utc) + timedelta(hours=72),
     )
     try:
         db.add(application)
         db.flush()
         db.commit()
         db.refresh(application)
-        if candidate and data.resume_id is not None:
-            ResumeService().parse_existing_resume(db, resume, suppress_errors=True)
         return application, token
     except IntegrityError as exc:
         db.rollback()
@@ -104,7 +97,8 @@ def create_bulk_applications(db: Session, organization_id: int, job_id: int, ite
     for item in items:
         try:
             application, token = create_application(db, organization_id, job_id, item)
-            results.append({"candidate_email": item.candidate_email, "application": application, "invitation_token": token})
+            application.invitation_token = token
+            results.append({"candidate_email": item.candidate_email, "application": application})
         except HTTPException as exc:
             results.append({"candidate_email": item.candidate_email, "error": exc.detail})
     return results
@@ -169,7 +163,7 @@ def get_candidate_application(db: Session, application_id: int, candidate_id: in
     return application
 
 
-def accept_invitation(db: Session, current_user: User, token: str) -> Application:
+def accept_invitation(db: Session, current_user: User, token: str, resume_id: int) -> Application:
     if current_user.candidate is None:
         raise HTTPException(status_code=403, detail="Candidate access is required")
     application = db.scalar(select(Application).where(Application.invitation_token_hash == _token_hash(token)))
@@ -180,7 +174,11 @@ def accept_invitation(db: Session, current_user: User, token: str) -> Applicatio
         raise HTTPException(status_code=400, detail="Invitation token has expired")
     if current_user.email.lower() != application.invited_email.lower():
         raise HTTPException(status_code=403, detail="Invitation email does not match the authenticated candidate")
+    resume = db.scalar(select(Resume).where(Resume.resume_id == resume_id, Resume.candidate_id == current_user.candidate.candidate_id))
+    if resume is None:
+        raise HTTPException(status_code=400, detail="Resume does not belong to the authenticated candidate")
     application.candidate_id = current_user.candidate.candidate_id
+    application.resume_id = resume.resume_id
     application.invitation_accepted_at = now
     application.status = "applied"
     application.invitation_token_hash = None
@@ -188,6 +186,7 @@ def accept_invitation(db: Session, current_user: User, token: str) -> Applicatio
     try:
         db.commit()
         db.refresh(application)
+        ResumeService().parse_existing_resume(db, resume, suppress_errors=True)
         return application
     except IntegrityError as exc:
         db.rollback()
@@ -199,6 +198,8 @@ def update_application_status(db: Session, application_id: int, data: Applicatio
     allowed = STATUS_TRANSITIONS.get(application.status, set())
     if data.status not in allowed:
         raise HTTPException(status_code=409, detail=f"Invalid application status transition: {application.status} -> {data.status}")
+    if data.status != "invited" and application.resume_id is None:
+        raise HTTPException(status_code=409, detail="A resume must be attached before this application can advance")
     application.status = data.status
     db.commit()
     db.refresh(application)

@@ -99,31 +99,28 @@ def test_cross_organization_and_candidate_resume_access_are_rejected(monkeypatch
     assert candidate_error.value.status_code == 403
 
 
-def test_registered_candidate_application_assigns_existing_identity(monkeypatch):
+def test_registered_candidate_application_creates_invitation_until_resume_attached(monkeypatch):
     existing = candidate()
     monkeypatch.setattr(service, "_job_or_404", lambda *_: Job(job_id=4, organization_id=2))
     monkeypatch.setattr(service, "_candidate_by_email", lambda *_: existing.candidate)
     monkeypatch.setattr(service, "_duplicate", lambda *_: False)
-    application, token = service.create_application(Session(), 2, 4, ApplicationCreate(candidate_email=existing.email))
-    assert application.candidate_id == 30
-    assert application.status == "applied"
-    assert token is None
+    db = Session()
+    application, token = service.create_application(db, 2, 4, ApplicationCreate(candidate_email=existing.email))
+    assert application.candidate_id is None
+    assert application.status == "invited"
+    assert token and application.invitation_token_hash != token
+    assert db.committed
 
 
-def test_attaching_a_resume_triggers_shared_resume_parser(monkeypatch):
+def test_recruiter_cannot_attach_resume_during_invite(monkeypatch):
     existing = candidate()
-    resume = Resume(resume_id=9, candidate_id=30, file_name="resume.pdf", file_url="resume.pdf")
-    calls = []
     monkeypatch.setattr(service, "_job_or_404", lambda *_: Job(job_id=4, organization_id=2))
     monkeypatch.setattr(service, "_candidate_by_email", lambda *_: existing.candidate)
     monkeypatch.setattr(service, "_duplicate", lambda *_: False)
-    monkeypatch.setattr(ResumeService, "parse_existing_resume", lambda _self, _db, parsed_resume, **_kwargs: calls.append(parsed_resume) or None)
-    application, _ = service.create_application(
-        Session(values=[resume]), 2, 4,
-        ApplicationCreate(candidate_email=existing.email, resume_id=9),
-    )
-    assert application.resume_id == 9
-    assert calls == [resume]
+    with pytest.raises(HTTPException) as error:
+        service.create_application(Session(), 2, 4, ApplicationCreate(candidate_email=existing.email, resume_id=9))
+    assert error.value.status_code == 400
+    assert "attach their own resume" in error.value.detail
 
 
 def test_unregistered_candidate_gets_hashed_single_use_invitation(monkeypatch):
@@ -136,16 +133,6 @@ def test_unregistered_candidate_gets_hashed_single_use_invitation(monkeypatch):
     assert application.status == "invited"
     assert token and application.invitation_token_hash != token
     assert db.committed
-
-
-def test_resume_is_restricted_to_registered_candidate(monkeypatch):
-    existing = candidate()
-    monkeypatch.setattr(service, "_job_or_404", lambda *_: Job(job_id=4, organization_id=2))
-    monkeypatch.setattr(service, "_candidate_by_email", lambda *_: existing.candidate)
-    monkeypatch.setattr(service, "_duplicate", lambda *_: False)
-    with pytest.raises(HTTPException) as error:
-        service.create_application(Session(values=[None]), 2, 4, ApplicationCreate(candidate_email=existing.email, resume_id=9))
-    assert error.value.status_code == 400
 
 
 def test_duplicate_applications_are_rejected(monkeypatch):
@@ -173,34 +160,51 @@ def test_bulk_creation_returns_per_candidate_results(monkeypatch):
         Session(), 2, 4,
         [ApplicationCreate(candidate_email="ok@example.com"), ApplicationCreate(candidate_email="duplicate@example.com")],
     )
-    assert results[0]["invitation_token"] == "raw-token"
+    assert results[0]["application"].invitation_token == "raw-token"
     assert results[1]["error"] == "duplicate"
 
 
-def test_invitation_acceptance_checks_email_expiry_and_single_use():
+def test_invitation_acceptance_checks_email_expiry_single_use_and_resume_ownership(monkeypatch):
+    resume = Resume(resume_id=9, candidate_id=30, file_name="resume.pdf", file_url="resume.pdf")
+    parsed = []
+    monkeypatch.setattr(ResumeService, "parse_existing_resume", lambda _self, _db, r, **_kwargs: parsed.append(r.resume_id))
     application = Application(application_id=1, invited_email="new@example.com", status="invited", invitation_token_hash=service._token_hash("secret-token"), invitation_expiry=datetime.now(timezone.utc) + timedelta(hours=1))
-    db = Session(values=[application])
-    accepted = service.accept_invitation(db, candidate("new@example.com", 30), "secret-token")
+    db = Session(values=[application, resume])
+    accepted = service.accept_invitation(db, candidate("new@example.com", 30), "secret-token", 9)
     assert accepted.candidate_id == 30
+    assert accepted.resume_id == 9
     assert accepted.status == "applied"
     assert accepted.invitation_token_hash is None
+    assert parsed == [9]
 
     expired = Application(application_id=2, invited_email="new@example.com", status="invited", invitation_token_hash=service._token_hash("expired-token"), invitation_expiry=datetime.now(timezone.utc) - timedelta(seconds=1))
     with pytest.raises(HTTPException) as error:
-        service.accept_invitation(Session(values=[expired]), candidate("new@example.com", 31), "expired-token")
+        service.accept_invitation(Session(values=[expired, resume]), candidate("new@example.com", 30), "expired-token", 9)
     assert error.value.status_code == 400
 
     mismatch = Application(application_id=3, invited_email="other@example.com", status="invited", invitation_token_hash=service._token_hash("mismatch-token"), invitation_expiry=datetime.now(timezone.utc) + timedelta(hours=1))
     with pytest.raises(HTTPException) as error:
-        service.accept_invitation(Session(values=[mismatch]), candidate("new@example.com", 32), "mismatch-token")
+        service.accept_invitation(Session(values=[mismatch, resume]), candidate("new@example.com", 30), "mismatch-token", 9)
     assert error.value.status_code == 403
 
+    wrong_owner = Application(application_id=4, invited_email="new@example.com", status="invited", invitation_token_hash=service._token_hash("owner-token"), invitation_expiry=datetime.now(timezone.utc) + timedelta(hours=1))
+    with pytest.raises(HTTPException) as error:
+        service.accept_invitation(Session(values=[wrong_owner, None]), candidate("new@example.com", 30), "owner-token", 999)
+    assert error.value.status_code == 400
 
-@pytest.mark.parametrize(("current", "target"), [("invited", "applied"), ("applied", "screening"), ("screening", "shortlisted"), ("interview_completed", "selected")])
-def test_valid_application_status_transitions(current, target):
-    application = Application(application_id=1, status=current)
+
+@pytest.mark.parametrize(("current", "target", "resume_id"), [("applied", "screening", 9), ("screening", "shortlisted", 9), ("interview_completed", "selected", 9)])
+def test_valid_application_status_transitions(current, target, resume_id):
+    application = Application(application_id=1, status=current, resume_id=resume_id, candidate_id=30)
     result = service.update_application_status(Session(application=application), 1, ApplicationStatusUpdate(status=target))
     assert result.status == target
+
+
+def test_invited_cannot_advance_without_accepting_resume():
+    application = Application(application_id=1, status="invited", resume_id=None)
+    with pytest.raises(HTTPException) as error:
+        service.update_application_status(Session(application=application), 1, ApplicationStatusUpdate(status="applied"))
+    assert error.value.status_code == 409
 
 
 def test_invalid_application_status_transition_is_rejected():

@@ -1,2 +1,3 @@
 # Separate LiveKit interview-agent service dependency.
-livekit-agents==1.9.1
+livekit-agents[groq]==1.9.1
+httpx

@@ -27,6 +27,11 @@ class LiveKitAgentSettings:
     tts_model: str = DEFAULT_TTS_MODEL
     tts_voice: str = DEFAULT_TTS_VOICE
     agent_name: str = "hiring-interviewer"
+    groq_api_key: str | None = None
+    groq_model: str | None = None
+    llm_temperature: float = 0.4
+    backend_api_url: str | None = None
+    internal_api_secret: str | None = None
 
     @classmethod
     def from_env(cls) -> "LiveKitAgentSettings":
@@ -46,6 +51,11 @@ class LiveKitAgentSettings:
         if language != "en":
             raise LiveKitConfigurationError("The prototype supports English only (LIVEKIT_LANGUAGE=en)")
 
+        try:
+            llm_temperature = float(os.getenv("LIVEKIT_LLM_TEMPERATURE", "0.4").strip() or "0.4")
+        except ValueError as exc:
+            raise LiveKitConfigurationError("LIVEKIT_LLM_TEMPERATURE must be a number") from exc
+
         return cls(
             url=required["LIVEKIT_URL"],
             api_key=required["LIVEKIT_API_KEY"],
@@ -55,4 +65,9 @@ class LiveKitAgentSettings:
             tts_model=os.getenv("LIVEKIT_TTS_MODEL", DEFAULT_TTS_MODEL).strip(),
             tts_voice=os.getenv("LIVEKIT_TTS_VOICE", DEFAULT_TTS_VOICE).strip(),
             agent_name=os.getenv("LIVEKIT_AGENT_NAME", "hiring-interviewer").strip(),
+            groq_api_key=os.getenv("GROQ_API_KEY", "").strip() or None,
+            groq_model=os.getenv("GROQ_MODEL", "").strip() or None,
+            llm_temperature=llm_temperature,
+            backend_api_url=os.getenv("BACKEND_API_URL", "").strip() or None,
+            internal_api_secret=os.getenv("INTERNAL_API_SECRET", "").strip() or None,
         )

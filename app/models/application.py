@@ -1,4 +1,4 @@
-from datetime import datetime
+﻿from datetime import datetime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Identity, Index, String, Text, and_, text
@@ -19,6 +19,7 @@ class Application(Base):
     __table_args__ = (
         ForeignKeyConstraint(["resume_id", "candidate_id"], ["resumes.resume_id", "resumes.candidate_id"]),
         CheckConstraint("resume_id IS NULL OR candidate_id IS NOT NULL"),
+        CheckConstraint("status = 'invited' OR resume_id IS NOT NULL", name="ck_applications_submitted_has_resume"),
         CheckConstraint("status IN ('invited', 'applied', 'screening', 'shortlisted', 'interview_scheduled', 'interview_completed', 'selected', 'rejected')"),
         Index("idx_applications_job", "job_id"),
         Index("idx_applications_candidate", "candidate_id"),

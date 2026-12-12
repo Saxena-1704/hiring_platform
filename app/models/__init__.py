@@ -5,6 +5,7 @@ from app.models.application import Application
 from app.models.candidate import Candidate
 from app.models.evaluation import Evaluation
 from app.models.interview import Interview
+from app.models.interview_transcript import InterviewTranscript
 from app.models.job import Job
 from app.models.organization import Organization
 from app.models.organization_member import OrganizationMember
@@ -15,6 +16,6 @@ from app.models.user import User
 
 __all__ = [
     "AIInterviewer", "Application", "Candidate", "Evaluation", "Interview",
-    "Job", "Organization", "OrganizationMember", "Recruiter", "Resume",
-    "ResumeParseRun", "User",
+    "InterviewTranscript", "Job", "Organization", "OrganizationMember", "Recruiter",
+    "Resume", "ResumeParseRun", "User",
 ]

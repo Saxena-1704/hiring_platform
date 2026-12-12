@@ -10,6 +10,7 @@ from app.models import (
     Candidate,
     Evaluation,
     Interview,
+    InterviewTranscript,
     Job,
     Organization,
     OrganizationMember,
@@ -32,13 +33,14 @@ EXPECTED_TABLES = {
     "applications",
     "ai_interviewers",
     "interviews",
+    "interview_transcripts",
     "evaluations",
 }
 
 
-def test_all_models_register_exactly_twelve_tables() -> None:
+def test_all_models_register_exactly_thirteen_tables() -> None:
     assert set(Base.metadata.tables) == EXPECTED_TABLES
-    assert len(Base.metadata.tables) == 12
+    assert len(Base.metadata.tables) == 13
 
 
 def test_all_models_and_relationships_configure() -> None:
@@ -55,6 +57,7 @@ def test_all_models_and_relationships_configure() -> None:
         Application,
         AIInterviewer,
         Interview,
+        InterviewTranscript,
         Evaluation,
     ]
     for model in models:
