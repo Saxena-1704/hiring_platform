@@ -15,7 +15,7 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-storage/
+/storage/
 .vercel
 api/__pycache__/
 app/__pycache__/
