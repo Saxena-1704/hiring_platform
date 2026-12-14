@@ -126,6 +126,32 @@ def test_rule_based_generator_uses_resume_project_details() -> None:
     assert any("JWT" in t or "LangChain" in t or "context" in t.lower() for t in texts)
 
 
+def test_simple_rule_based_generator_asks_easy_technology_questions() -> None:
+    interview_plan = QuestionPlanner().plan(
+        config(
+            duration_minutes=60,
+            recruiter_questions=[],
+            question_style="simple",
+            candidate_context={
+                "skills": ["Python", "FastAPI"],
+                "project_details": ["RAG workflow | stack: LangChain, Qdrant | Built doc QA pipeline"],
+            },
+        )
+    )
+    texts = [question.text for question in interview_plan.questions]
+
+    assert len(texts) == 7
+    assert len(set(texts)) == 7
+    assert any("FastAPI" in text for text in texts)
+    assert any("LangChain" in text for text in texts)
+    assert any("Qdrant" in text for text in texts)
+    assert all(text.startswith(("What is ", "What are ", "What does ", "What do ")) for text in texts)
+    assert all(text.count("?") == 1 for text in texts)
+    assert all(len(text.split()) <= 22 for text in texts)
+    banned = ("workflow", "architecture", "pipeline", "implementation", "trade-off", "project")
+    assert not any(phrase in text.casefold() for text in texts for phrase in banned)
+
+
 def test_default_generator_uses_topics_and_job_requirements() -> None:
     interview_plan = QuestionPlanner().plan(config(duration_minutes=24))
 
@@ -277,3 +303,57 @@ def test_groq_generator_rejects_invalid_json() -> None:
 
     with pytest.raises(QuestionPlanningError, match="invalid question JSON"):
         generator.generate(config(), 1)
+
+
+def test_groq_simple_generator_prompts_for_easy_technology_questions() -> None:
+    content = json.dumps(
+        {
+            "questions": [
+                {
+                    "text": "What is FastAPI?",
+                    "competency": "FastAPI",
+                    "expected_answer_topics": ["FastAPI", "definition"],
+                }
+            ]
+        }
+    )
+    client = FakeGroqClient(content)
+    generator = GroqQuestionGenerator(client=client, model="test-model")
+
+    questions = generator.generate(
+        config(
+            question_style="simple",
+            candidate_context={
+                "skills": ["Python", "FastAPI"],
+                "project_details": ["RAG workflow | stack: LangChain, Qdrant | Built doc QA pipeline"],
+            },
+        ),
+        1,
+    )
+
+    assert questions[0].text == "What is FastAPI?"
+    system_prompt = client.calls[0]["messages"][0]["content"]
+    user_prompt = client.calls[0]["messages"][1]["content"]
+    assert "short definition or usage question" in system_prompt
+    assert "Do not ask about projects" in system_prompt
+    assert "Resume technologies:" in user_prompt
+    assert "FastAPI" in user_prompt
+    assert "Qdrant" in user_prompt
+
+
+def test_groq_simple_generator_rejects_workflow_questions() -> None:
+    content = json.dumps(
+        {
+            "questions": [
+                {
+                    "text": "How did you build the whole multi-agent workflow end-to-end?",
+                    "competency": "workflow",
+                    "expected_answer_topics": ["workflow"],
+                }
+            ]
+        }
+    )
+    generator = GroqQuestionGenerator(client=FakeGroqClient(content), model="test-model")
+
+    with pytest.raises(QuestionPlanningError, match="Simple questions"):
+        generator.generate(config(question_style="simple"), 1)

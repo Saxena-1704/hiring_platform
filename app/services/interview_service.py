@@ -440,16 +440,15 @@ def _start_response(settings: Settings, room_name: str, candidate_id: int, inter
     )
 
 
-async def start_candidate_interview(
+async def start_interview_for_candidate(
     db: Session,
     interview_id: int,
-    current_user: User,
+    candidate_id: int,
     dispatch_client: DispatchClient,
     settings: Settings | None = None,
     now: datetime | None = None,
 ) -> LiveKitStartResponse:
-    if current_user.user_type != "candidate" or current_user.candidate is None:
-        raise HTTPException(status_code=403, detail="Candidate access is required")
+    """Start dispatch and issue a token for one validated candidate ID."""
     settings = settings or get_settings()
     current_time = now or datetime.now(timezone.utc)
     interview = db.scalar(
@@ -457,7 +456,7 @@ async def start_candidate_interview(
         .join(Application, Application.application_id == Interview.application_id)
         .where(
             Interview.interview_id == interview_id,
-            Application.candidate_id == current_user.candidate.candidate_id,
+            Application.candidate_id == candidate_id,
         )
         .with_for_update()
     )
@@ -493,11 +492,11 @@ async def start_candidate_interview(
         if agent_present:
             logger.info("Reusing active LiveKit agent: interview_id=%s room=%s", interview_id, room_name)
             db.commit()
-            return _start_response(settings, room_name, current_user.candidate.candidate_id, interview_id)
+            return _start_response(settings, room_name, candidate_id, interview_id)
         if interview.status != "in_progress" and not settings.livekit_dev_allow_reconnect and not force_replacement:
             logger.info("Reusing dispatch while agent is pending: interview_id=%s room=%s", interview_id, room_name)
             db.commit()
-            return _start_response(settings, room_name, current_user.candidate.candidate_id, interview_id)
+            return _start_response(settings, room_name, candidate_id, interview_id)
 
         claim_time = current_time
         old_dispatch_id = interview.livekit_dispatch_id
@@ -559,7 +558,7 @@ async def start_candidate_interview(
         if match is not None:
             if not _commit_created(db, interview_id, str(match.id), claim_time):
                 raise HTTPException(status_code=503, detail="LiveKit dispatch state changed; retry later")
-            return _start_response(settings, room_name, current_user.candidate.candidate_id, interview_id)
+            return _start_response(settings, room_name, candidate_id, interview_id)
     if state == "unknown":
         _mark_unknown(db, interview_id, claim_time)
         raise HTTPException(status_code=503, detail="LiveKit dispatch outcome is unresolved; retry later")
@@ -596,7 +595,27 @@ async def start_candidate_interview(
     if not persisted:
         _mark_unknown(db, interview_id, claim_time)
         raise HTTPException(status_code=503, detail="LiveKit dispatch state changed; reconcile before retrying")
-    return _start_response(settings, room_name, current_user.candidate.candidate_id, interview_id)
+    return _start_response(settings, room_name, candidate_id, interview_id)
+
+
+async def start_candidate_interview(
+    db: Session,
+    interview_id: int,
+    current_user: User,
+    dispatch_client: DispatchClient,
+    settings: Settings | None = None,
+    now: datetime | None = None,
+) -> LiveKitStartResponse:
+    if current_user.user_type != "candidate" or current_user.candidate is None:
+        raise HTTPException(status_code=403, detail="Candidate access is required")
+    return await start_interview_for_candidate(
+        db,
+        interview_id,
+        current_user.candidate.candidate_id,
+        dispatch_client,
+        settings,
+        now,
+    )
 
 
 def handle_candidate_join(
