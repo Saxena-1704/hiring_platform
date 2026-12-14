@@ -16,3 +16,10 @@ yarn-debug.log*
 yarn-error.log*
 
 storage/
+.vercel
+api/__pycache__/
+app/__pycache__/
+**/__pycache__/
+*.pyc
+storage/resumes/*
+!storage/resumes/.gitkeep

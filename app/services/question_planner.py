@@ -1,6 +1,7 @@
 """Question planning independent of interview execution and persistence."""
 
 import json
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from typing import Any
@@ -10,6 +11,8 @@ from pydantic import ValidationError
 
 from app.config import get_settings
 from app.schemas.interview import InterviewConfig, QuestionPlan, QuestionPlanItem
+
+logger = logging.getLogger(__name__)
 
 
 class QuestionPlanningError(RuntimeError):
@@ -125,6 +128,16 @@ class GroqQuestionGenerator(QuestionGenerator):
         if count <= 0:
             return []
 
+        logger.info(
+            "Groq question request: model=%s style=%s count=%s candidate_context=%s skills=%s project_details=%s",
+            self.model,
+            config.question_style,
+            count,
+            config.candidate_context is not None,
+            len(config.candidate_context.skills) if config.candidate_context is not None else 0,
+            len(config.candidate_context.project_details) if config.candidate_context is not None else 0,
+        )
+
         schema = {
             "questions": [
                 {
@@ -183,6 +196,7 @@ class GroqQuestionGenerator(QuestionGenerator):
         content = completion.choices[0].message.content
         if not content:
             raise QuestionPlanningError("Groq returned an empty question response")
+        logger.info("Groq question response received: model=%s response_chars=%s", self.model, len(content))
         try:
             payload = json.loads(content)
         except json.JSONDecodeError as exc:
@@ -207,6 +221,7 @@ class GroqQuestionGenerator(QuestionGenerator):
             if config.question_style == "simple":
                 _validate_simple_question(question.text)
             questions.append(question)
+        logger.info("Groq question response accepted: model=%s question_count=%s", self.model, len(questions))
         return questions
 
 
@@ -465,6 +480,11 @@ def _rule_based_templates(config: InterviewConfig) -> list[dict[str, Any]]:
 def _simple_rule_based_templates(config: InterviewConfig) -> list[dict[str, Any]]:
     templates: list[dict[str, Any]] = []
     technologies = _resume_technologies(config)
+    logger.info(
+        "Simple rule-based templates: resume_technology_count=%s default_technology_count=%s",
+        len(technologies),
+        len(_SIMPLE_FALLBACK_TECHNOLOGIES),
+    )
     for topic in technologies:
         templates.append(_simple_technology_template(topic, "definition"))
         templates.append(_simple_technology_template(topic, "usage"))

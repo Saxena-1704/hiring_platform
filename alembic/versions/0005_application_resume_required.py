@@ -14,12 +14,17 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     bind = op.get_bind()
-    bad = bind.execute(
-        sa.text("SELECT application_id FROM applications WHERE status <> 'invited' AND resume_id IS NULL ORDER BY application_id LIMIT 20")
-    ).fetchall()
-    if bad:
-        ids = ", ".join(str(row[0]) for row in bad)
-        raise RuntimeError(f"Cannot require resumes: non-invited applications missing resume_id: {ids}")
+    # Skip data inspection during offline SQL generation; enforce at real migration time.
+    if bind is not None and getattr(getattr(bind, "engine", None), "name", None) != "mock":
+        result = bind.execute(
+            sa.text(
+                "SELECT application_id FROM applications WHERE status <> 'invited' AND resume_id IS NULL ORDER BY application_id LIMIT 20"
+            )
+        )
+        bad = result.fetchall() if result is not None and hasattr(result, "fetchall") else []
+        if bad:
+            ids = ", ".join(str(row[0]) for row in bad)
+            raise RuntimeError(f"Cannot require resumes: non-invited applications missing resume_id: {ids}")
     op.create_check_constraint(
         "ck_applications_submitted_has_resume",
         "applications",

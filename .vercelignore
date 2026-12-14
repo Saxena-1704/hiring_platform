@@ -1,0 +1,24 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+env/
+.env
+.env.*
+!.env.example
+storage/
+tests/
+scripts/
+*.md
+!README.md
+livekit_agent/
+interviewer_livekit_agent/
+hiring-platform-architecture.md
+docs/
+alembic.ini
+
+# The independently-built React output is required by the FastAPI catch-all.
+!frontend/dist/
+!frontend/dist/**

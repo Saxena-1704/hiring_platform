@@ -1,9 +1,8 @@
-"""No-account practice interviews built from an uploaded resume."""
-
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import logging
 import secrets
 from typing import Any
 from uuid import uuid4
@@ -54,6 +53,8 @@ DEMO_INTERVIEWER_CONFIGURATION = {"max_follow_ups": 1, "temperature": 0.4}
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 PUBLIC_MIN_DURATION = 5
 PUBLIC_MAX_DURATION = 60
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -215,13 +216,21 @@ async def start_public_interview(
 
     resume_service = ResumeService()
     resume: Resume = await resume_service.upload(db, user, upload)
-    parse_run = resume_service.parse_existing_resume(db, resume, suppress_errors=False)
+    parse_run = await resume_service.parse_existing_resume_async(db, resume, suppress_errors=False)
     if parse_run is None or parse_run.status != "completed":
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Resume could not be parsed into interview context",
         )
-
+    extracted = parse_run.extracted_data if isinstance(parse_run.extracted_data, dict) else {}
+    logger.info(
+        "Practice resume parse completed: resume_id=%s parse_id=%s status=%s has_data=%s fields=%s",
+        resume.resume_id,
+        parse_run.parse_id,
+        parse_run.status,
+        bool(extracted),
+        sorted(extracted.keys()),
+    )
     parsed: ParsedResume | None = None
     if parse_run.extracted_data:
         try:
@@ -235,6 +244,16 @@ async def start_public_interview(
     if parsed is not None and parsed.education:
         candidate.degree = parsed.education[0].degree
         candidate.university = parsed.education[0].institution
+
+    logger.info(
+        "Practice resume structure: resume_id=%s valid=%s skills=%s work_experience=%s projects=%s education=%s",
+        resume.resume_id,
+        parsed is not None,
+        len(parsed.skills) if parsed is not None else 0,
+        len(parsed.work_experience) if parsed is not None else 0,
+        len(parsed.projects) if parsed is not None else 0,
+        len(parsed.education) if parsed is not None else 0,
+    )
 
     application = Application(
         job_id=demo.job_id,
@@ -260,7 +279,24 @@ async def start_public_interview(
         candidate_context=_candidate_context(db, application),
         question_style="simple",
     )
+    context = config.candidate_context
+    logger.info(
+        "Practice planner input: resume_id=%s context_present=%s skills=%s projects=%s project_details=%s roles=%s highlights=%s",
+        resume.resume_id,
+        context is not None,
+        len(context.skills) if context is not None else 0,
+        len(context.projects) if context is not None else 0,
+        len(context.project_details) if context is not None else 0,
+        len(context.recent_roles) if context is not None else 0,
+        len(context.experience_highlights) if context is not None else 0,
+    )
     plan = _plan_interview(config, demo.interviewer)
+    logger.info(
+        "Practice question plan created: resume_id=%s question_count=%s sources=%s",
+        resume.resume_id,
+        len(plan.questions),
+        [question.source for question in plan.questions],
+    )
 
     interview = Interview(
         application_id=application.application_id,

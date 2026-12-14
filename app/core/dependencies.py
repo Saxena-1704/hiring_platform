@@ -18,7 +18,7 @@ def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(http_bearer),
     db: Session = Depends(get_db),
 ) -> User:
-    payload = decode_access_token(credentials.credentials)
+    payload = decode_access_token(credentials.credentials, db=db)
     try:
         user_id = int(payload["sub"])
     except (KeyError, TypeError, ValueError) as exc:

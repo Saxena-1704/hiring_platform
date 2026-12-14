@@ -1,7 +1,6 @@
-"""Password hashing, JWT access tokens, and logout token revocation."""
+﻿"""Password hashing, JWT access tokens, and logout token revocation."""
 
 from datetime import datetime, timedelta, timezone
-from threading import RLock
 from typing import Any
 from uuid import uuid4
 
@@ -9,17 +8,14 @@ import bcrypt
 from fastapi import HTTPException, status
 from fastapi.security import HTTPBearer
 from jose import JWTError, jwt
+from sqlalchemy import delete
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.models.revoked_token import RevokedToken
 
 
 http_bearer = HTTPBearer()
-
-# The database schema has no token/session table. Revocation is therefore
-# process-local and expires automatically with each token. A shared Redis or
-# database-backed denylist should replace this for multi-worker deployments.
-_revoked_tokens: dict[str, datetime] = {}
-_revocation_lock = RLock()
 
 
 def _jwt_secret() -> str:
@@ -59,16 +55,13 @@ def create_access_token(subject: int, user_type: str) -> str:
     return jwt.encode(payload, _jwt_secret(), algorithm=settings.jwt_algorithm)
 
 
-def _purge_expired_revocations(now: datetime | None = None) -> None:
+def _purge_expired_revocations(db: Session, now: datetime | None = None) -> None:
     now = now or datetime.now(timezone.utc)
-    with _revocation_lock:
-        expired = [jti for jti, expiry in _revoked_tokens.items() if expiry <= now]
-        for jti in expired:
-            _revoked_tokens.pop(jti, None)
+    db.execute(delete(RevokedToken).where(RevokedToken.expires_at <= now))
 
 
-def decode_access_token(token: str) -> dict[str, Any]:
-    """Decode and validate an access token, including in-process revocation."""
+def decode_access_token(token: str, db: Session | None = None) -> dict[str, Any]:
+    """Decode and validate an access token, including persistent revocation."""
     settings = get_settings()
     try:
         payload = jwt.decode(token, _jwt_secret(), algorithms=[settings.jwt_algorithm])
@@ -86,9 +79,10 @@ def decode_access_token(token: str) -> dict[str, Any]:
             detail="Invalid access token",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    _purge_expired_revocations()
-    with _revocation_lock:
-        if jti in _revoked_tokens:
+    if db is not None:
+        _purge_expired_revocations(db)
+        revoked = db.get(RevokedToken, str(jti))
+        if revoked is not None:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Token has been revoked",
@@ -97,9 +91,18 @@ def decode_access_token(token: str) -> dict[str, Any]:
     return payload
 
 
-def revoke_access_token(token: str) -> None:
-    """Revoke a token until its natural expiration time."""
-    payload = decode_access_token(token)
+def revoke_access_token(token: str, db: Session) -> None:
+    """Persist token revocation until natural expiration."""
+    payload = decode_access_token(token, db=db)
     expiry = datetime.fromtimestamp(float(payload["exp"]), tz=timezone.utc)
-    with _revocation_lock:
-        _revoked_tokens[str(payload["jti"])] = expiry
+    jti = str(payload["jti"])
+    existing = db.get(RevokedToken, jti)
+    if existing is None:
+        db.add(
+            RevokedToken(
+                jti=jti,
+                user_id=int(payload["sub"]) if str(payload.get("sub", "")).isdigit() else None,
+                expires_at=expiry,
+            )
+        )
+        db.commit()

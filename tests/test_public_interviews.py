@@ -86,6 +86,9 @@ class FakeResumeService:
         db.add(resume)
         return resume
 
+    async def parse_existing_resume_async(self, db, resume, *, retry=False, suppress_errors=False):
+        return self.parse_existing_resume(db, resume, retry=retry, suppress_errors=suppress_errors)
+
     def parse_existing_resume(self, db, resume, *, retry=False, suppress_errors=False):
         run = ResumeParseRun(
             parse_id=51,

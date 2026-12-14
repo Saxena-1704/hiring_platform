@@ -1,9 +1,12 @@
 ﻿"""Application management routes."""
 
+from io import BytesIO
+
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from fastapi.responses import FileResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.core.dependencies import get_current_user, get_organization_member, require_roles
 from app.database import get_db
 from app.models.application import Application
@@ -22,6 +25,7 @@ from app.services.application_service import (
     recruiter_application_resume,
     list_applications, list_candidate_applications, update_application_status,
 )
+from app.utils.file_handler import InvalidResumeFile
 
 
 job_router = APIRouter(prefix="/organizations/{organization_id}/jobs/{job_id}/applications", tags=["applications"])
@@ -71,20 +75,19 @@ def list_candidate_owned_applications(
 
 def _recruiter_resume_context(application_id: int, current_user: User, db: Session):
     if current_user.recruiter is None:
-        from fastapi import HTTPException
         raise HTTPException(status_code=403, detail="Recruiter profile is required")
     return recruiter_application_resume(db, application_id, current_user.recruiter.recruiter_id)
 
 
 @application_router.post("/{application_id}/resume/parse", response_model=ResumeParseRunResponse)
-def parse_application_resume(
+async def parse_application_resume(
     application_id: int,
     retry: bool = False,
     current_user: User = Depends(require_roles("recruiter")),
     db: Session = Depends(get_db),
 ) -> ResumeParseRun:
     resume = _recruiter_resume_context(application_id, current_user, db)
-    return ResumeService().parse_existing_resume(db, resume, retry=retry)
+    return await ResumeService().parse_existing_resume_async(db, resume, retry=retry)
 
 
 @application_router.get("/{application_id}/resume/parsed", response_model=ParsedResumeResponse)
@@ -117,25 +120,35 @@ def application_resume_parsing_history(
     return ResumeService().parsing_history_for_resume(db, resume)
 
 
-@application_router.get("/{application_id}/resume", response_class=FileResponse)
+@application_router.get("/{application_id}/resume")
 def download_application_resume(
     application_id: int,
     current_user: User = Depends(require_roles("recruiter")),
     db: Session = Depends(get_db),
-) -> FileResponse:
+):
     if current_user.recruiter is None:
-        from fastapi import HTTPException
         raise HTTPException(status_code=403, detail="Recruiter profile is required")
     resume = recruiter_application_resume(db, application_id, current_user.recruiter.recruiter_id)
-    from app.utils.file_handler import InvalidResumeFile, ResumeStorage
+    service = ResumeService()
+    settings = get_settings()
     try:
-        path = ResumeStorage().path_for(resume.file_url)
-    except InvalidResumeFile as exc:
-        raise HTTPException(status_code=404, detail="Resume not found") from exc
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="Resume file not found")
-    media_type = "application/pdf" if path.suffix.casefold() == ".pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    return FileResponse(path=path, media_type=media_type, filename=resume.file_name)
+        url = service.storage.create_signed_download(
+            key=resume.file_url,
+            expires_in=settings.resume_signed_url_ttl_seconds,
+            download_name=resume.file_name,
+        )
+        return RedirectResponse(url=url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+    except NotImplementedError:
+        pass
+    except Exception:
+        # Fall back to authenticated streaming for local/dev or transient signing issues.
+        pass
+    try:
+        content = service.storage.download_bytes(resume.file_url)
+    except (InvalidResumeFile, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail="Resume file not found") from exc
+    media_type = "application/pdf" if resume.file_name.lower().endswith(".pdf") else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    return StreamingResponse(BytesIO(content), media_type=media_type, headers={"Content-Disposition": f'inline; filename="{resume.file_name}"'})
 
 
 @application_router.get("/{application_id}", response_model=ApplicationResponse)
@@ -145,7 +158,6 @@ def retrieve(application_id: int, current_user: User = Depends(get_current_user)
             return get_candidate_application(db, application_id, -1)
         return get_candidate_application(db, application_id, current_user.candidate.candidate_id)
     if current_user.recruiter is None:
-        from fastapi import HTTPException
         raise HTTPException(status_code=403, detail="Recruiter profile is required")
     return recruiter_application(db, application_id, current_user.recruiter.recruiter_id)
 
@@ -153,7 +165,6 @@ def retrieve(application_id: int, current_user: User = Depends(get_current_user)
 @application_router.patch("/{application_id}/status", response_model=RecruiterApplicationResponse)
 def update_status(application_id: int, data: ApplicationStatusUpdate, current_user: User = Depends(require_roles("recruiter")), db: Session = Depends(get_db)) -> Application:
     if current_user.recruiter is None:
-        from fastapi import HTTPException
         raise HTTPException(status_code=403, detail="Recruiter profile is required")
     recruiter_application(db, application_id, current_user.recruiter.recruiter_id)
     return update_application_status(db, application_id, data)
@@ -162,7 +173,6 @@ def update_status(application_id: int, data: ApplicationStatusUpdate, current_us
 @application_router.delete("/{application_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove(application_id: int, current_user: User = Depends(require_roles("recruiter")), db: Session = Depends(get_db)) -> Response:
     if current_user.recruiter is None:
-        from fastapi import HTTPException
         raise HTTPException(status_code=403, detail="Recruiter profile is required")
     recruiter_application(db, application_id, current_user.recruiter.recruiter_id)
     delete_application(db, application_id)

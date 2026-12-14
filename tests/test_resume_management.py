@@ -216,11 +216,12 @@ def test_storage_validates_content_size_and_filename(tmp_path: Path):
     with pytest.raises(InvalidResumeFile):
         storage.save_upload("resume.pdf", b"%PDF-123456")
 
-    key, path = storage.save_upload("../../resume.pdf", b"%PDF-1.7")
+    key, _path = storage.save_upload("../../resume.pdf", b"%PDF-1.7")
     assert Path(key).name == key
-    assert path.parent == tmp_path.resolve()
+    stored = tmp_path / key
+    assert stored.exists()
     storage.delete(key)
-    assert not path.exists()
+    assert not stored.exists()
 
 
 def test_resume_ownership_and_candidate_access_are_enforced(tmp_path: Path):
@@ -240,8 +241,9 @@ def test_resume_listing_history_and_delete_coordinate_storage(tmp_path: Path):
     resume = Resume(resume_id=20, candidate_id=5, file_name="resume.pdf", file_url="file.pdf")
     run = ResumeParseRun(parse_id=30, resume_id=20, status="completed", extracted_data={"skills": ["Python"]})
     resume.parse_runs = [run]
-    stored = storage._safe_path("file.pdf")
-    stored.write_bytes(b"%PDF-1.7")
+    key, _ = storage.save_upload("file.pdf", b"%PDF-1.7")
+    resume.file_url = key
+    stored = tmp_path / key
 
     assert service.list_resumes(ResumeSession(list_values=[resume]), candidate_user()) == [resume]
     assert service.parsing_history(ResumeSession(scalar_values=[resume]), candidate_user(), 20) == [run]
@@ -252,28 +254,23 @@ def test_resume_listing_history_and_delete_coordinate_storage(tmp_path: Path):
 
 
 def test_upload_automatically_parses_but_preserves_resume_on_failure(tmp_path: Path):
+    import asyncio
     storage = ResumeStorage(tmp_path)
     engine = DeterministicEngine()
     service = ResumeService(storage=storage, engine=engine)
     upload = FakeUpload("resume.pdf", b"%PDF-1.7")
     db = ResumeSession()
-    coroutine = service.upload(db, candidate_user(), upload)
-    with pytest.raises(StopIteration) as completed:
-        coroutine.send(None)
-    resume = completed.value.value
+    resume = asyncio.run(service.upload(db, candidate_user(), upload))
     assert engine.calls == 1
-    assert db.objects[-1].status == "completed"
+    assert any(isinstance(obj, ResumeParseRun) and obj.status == "completed" for obj in db.objects)
     assert resume.file_url
 
     failing = ResumeService(storage=storage, engine=DeterministicEngine(error=ValueError("provider unavailable")))
     upload2 = FakeUpload("resume.pdf", b"%PDF-1.7")
     db2 = ResumeSession()
-    coroutine = failing.upload(db2, candidate_user(user_id=6, candidate_id=6), upload2)
-    with pytest.raises(StopIteration) as completed:
-        coroutine.send(None)
-    resume2 = completed.value.value
+    resume2 = asyncio.run(failing.upload(db2, candidate_user(user_id=6, candidate_id=6), upload2))
     assert resume2.file_url
-    assert db2.objects[-1].status == "failed"
+    assert any(isinstance(obj, ResumeParseRun) and obj.status == "failed" for obj in db2.objects)
 
 
 def test_successful_parse_is_reused_and_history_status_are_available(tmp_path: Path):
@@ -297,7 +294,8 @@ def test_manual_retry_creates_a_new_parse_run_after_failure(tmp_path: Path):
     failed = ResumeParseRun(parse_id=50, resume_id=20, status="failed", extracted_data={"error": "Resume parsing failed"})
     resume = Resume(resume_id=20, candidate_id=5, file_name="resume.pdf", file_url="resume.pdf")
     storage = ResumeStorage(tmp_path)
-    storage._safe_path("resume.pdf").write_bytes(b"%PDF-1.7")
+    key, _ = storage.save_upload("resume.pdf", b"%PDF-1.7")
+    resume.file_url = key
     engine = DeterministicEngine()
     service = ResumeService(storage=storage, engine=engine)
     db = ResumeSession(scalar_values=[None])
