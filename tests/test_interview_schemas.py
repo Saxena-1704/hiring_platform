@@ -15,10 +15,22 @@ def test_interview_config_accepts_planner_inputs() -> None:
         interview_type="technical",
         recruiter_questions=["Describe a production incident."],
         topics=["Python", "distributed systems"],
+        question_style="simple",
     )
 
     assert config.duration_minutes == 45
     assert config.topics == ["Python", "distributed systems"]
+    assert config.question_style == "simple"
+
+
+def test_interview_config_defaults_to_standard_question_style() -> None:
+    config = InterviewConfig(
+        job_context={"title": "Backend Engineer"},
+        duration_minutes=30,
+        interview_type="mixed",
+    )
+
+    assert config.question_style == "standard"
 
 
 @pytest.mark.parametrize(
@@ -28,6 +40,7 @@ def test_interview_config_accepts_planner_inputs() -> None:
         {"interview_type": "invalid"},
         {"job_context": {}},
         {"topics": [" "]},
+        {"question_style": "workflow"},
     ],
 )
 def test_interview_config_rejects_invalid_inputs(overrides: dict) -> None:

@@ -21,6 +21,7 @@ from app.services.interview_service import (
     handle_candidate_join,
     schedule_interview,
     start_candidate_interview,
+    start_interview_for_candidate,
 )
 
 
@@ -33,11 +34,22 @@ class FakeDB:
         self.scalar_sequence = list(objects)
         self.added = []
         self.commits = 0
+        self.locked = False
 
-    def scalar(self, _statement):
+    def scalar(self, statement):
+        # Track only actual row-lock acquisitions.
+        sql = str(statement)
+        if getattr(statement, "_for_update_arg", None) is not None or "FOR UPDATE" in sql.upper():
+            self.locked = True
         if self.scalar_sequence:
             return self.scalar_sequence.pop(0)
         return self.objects[0] if self.objects else None
+
+    def scalars(self, _statement):
+        return self
+
+    def all(self):
+        return []
 
     def add(self, value):
         self.added.append(value)
@@ -49,9 +61,10 @@ class FakeDB:
 
     def commit(self):
         self.commits += 1
+        self.locked = False
 
     def rollback(self):
-        pass
+        self.locked = False
 
     def refresh(self, _value):
         pass
@@ -316,6 +329,44 @@ def test_join_webhook_transition_is_candidate_only_and_idempotent():
 
     interview.status = "scheduled"
     assert not handle_candidate_join(db, "interview-99", "agent-identity", NOW)
+
+
+def test_no_livekit_network_call_happens_while_db_row_lock_is_held() -> None:
+    import asyncio
+    interview = scheduled_interview()
+    interview.livekit_dispatch_state = "none"
+
+    class GuardedClient:
+        def __init__(self):
+            self.calls_while_locked: list[str] = []
+
+        async def list_dispatch(self, _room_name):
+            if db.locked:
+                self.calls_while_locked.append("list_dispatch")
+            return []
+
+        async def create_dispatch(self, agent_name, room, metadata):
+            if db.locked:
+                self.calls_while_locked.append("create_dispatch")
+            return SimpleNamespace(id="dispatch-1", room=room, agent_name=agent_name, metadata=metadata)
+
+        async def agent_present(self, _room_name):
+            if db.locked:
+                self.calls_while_locked.append("agent_present")
+            return False
+
+        async def delete_dispatch(self, *, dispatch_id: str, room_name: str):
+            if db.locked:
+                self.calls_while_locked.append("delete_dispatch")
+            return None
+
+    db = FakeDB(interview)
+    client = GuardedClient()
+    response = asyncio.run(start_interview_for_candidate(db, 99, 12, client, settings(), now=NOW))
+
+    assert response.room_name == "interview-99"
+    assert client.calls_while_locked == []
+    assert db.locked is False
 
 
 def test_schedule_falls_back_to_rule_based_when_groq_generation_fails(monkeypatch):

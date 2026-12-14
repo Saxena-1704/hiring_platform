@@ -1,7 +1,7 @@
-"""Resume upload, parsing, and structured extraction schemas."""
+﻿"""Resume upload, parsing, and structured extraction schemas."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -87,3 +87,30 @@ class ResumeResponse(BaseModel):
 
 class ResumeTextParseRequest(BaseModel):
     text: str = Field(min_length=1, max_length=200_000)
+
+
+class ResumeUploadAuthorizeRequest(BaseModel):
+    file_name: str = Field(min_length=1, max_length=255)
+    content_type: str = Field(min_length=1, max_length=255)
+    size_bytes: int = Field(gt=0, le=50 * 1024 * 1024)
+
+
+class ResumeUploadAuthorizeResponse(BaseModel):
+    upload_url: str
+    object_key: str
+    bucket: str
+    token: str
+    headers: dict[str, str] = Field(default_factory=dict)
+    expires_in_seconds: int
+    max_size_bytes: int
+
+
+class ResumeUploadConfirmRequest(BaseModel):
+    object_key: str = Field(min_length=1, max_length=1024)
+    file_name: str = Field(min_length=1, max_length=255)
+    content_type: str | None = Field(default=None, max_length=255)
+
+
+class ResumeDownloadResponse(BaseModel):
+    download_url: str
+    expires_in_seconds: int

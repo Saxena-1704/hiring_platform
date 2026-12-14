@@ -1,4 +1,4 @@
-"""Authentication routes."""
+﻿"""Authentication routes."""
 
 from fastapi import APIRouter, Depends, status
 from fastapi.security import HTTPAuthorizationCredentials
@@ -45,7 +45,8 @@ def me(current_user: User = Depends(get_current_user)) -> User:
 def logout(
     credentials: HTTPAuthorizationCredentials = Depends(http_bearer),
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> dict[str, str]:
     del current_user  # Authentication is required before revocation.
-    revoke_access_token(credentials.credentials)
+    revoke_access_token(credentials.credentials, db)
     return {"message": "Successfully logged out"}

@@ -1,4 +1,4 @@
-"""Unit tests for authentication and authorization behavior."""
+﻿"""Unit tests for authentication and authorization behavior."""
 
 import pytest
 from fastapi import HTTPException
@@ -6,7 +6,6 @@ from fastapi import HTTPException
 from app.config import get_settings
 from app.core.dependencies import get_organization_member, require_roles
 from app.core.security import (
-    _revoked_tokens,
     create_access_token,
     decode_access_token,
     hash_password,
@@ -42,9 +41,7 @@ class FakeSession:
         counters = {User: 1, Recruiter: 1, Candidate: 1, Organization: 1, OrganizationMember: 1}
         for obj in self.objects:
             if type(obj) in counters:
-                key = next(
-                    name for name in obj.__mapper__.primary_key[0].table.primary_key.columns.keys()
-                )
+                key = next(name for name in obj.__mapper__.primary_key[0].table.primary_key.columns.keys())
                 if getattr(obj, key, None) is None:
                     setattr(obj, key, counters[type(obj)])
                     counters[type(obj)] += 1
@@ -74,9 +71,6 @@ class MembershipSession:
 def jwt_settings(monkeypatch):
     settings = get_settings()
     monkeypatch.setattr(settings, "jwt_secret_key", "unit-test-secret")
-    _revoked_tokens.clear()
-    yield
-    _revoked_tokens.clear()
 
 
 def test_password_hashing_and_verification() -> None:
@@ -157,17 +151,13 @@ def test_duplicate_email_is_rejected() -> None:
     with pytest.raises(HTTPException) as error:
         register_candidate(
             db,
-            CandidateRegistration(
-                name="Duplicate",
-                email="existing@example.com",
-                password="password",
-            ),
+            CandidateRegistration(name="Duplicate", email="existing@example.com", password="password"),
         )
     assert error.value.status_code == 409
     assert db.rolled_back
 
 
-def test_login_returns_token_and_rejects_invalid_credentials(monkeypatch) -> None:
+def test_login_returns_token_and_rejects_invalid_credentials(db_session) -> None:
     user = User(
         user_id=7,
         name="Candidate",
@@ -177,18 +167,22 @@ def test_login_returns_token_and_rejects_invalid_credentials(monkeypatch) -> Non
     )
     db = FakeSession([user])
     token = authenticate_user(db, LoginRequest(email=user.email, password="candidate-password"))
-    assert decode_access_token(token)["sub"] == "7"
+    db_session.add(user)
+    db_session.commit()
+    assert decode_access_token(token, db=db_session)["sub"] == "7"
     with pytest.raises(HTTPException) as error:
         authenticate_user(db, LoginRequest(email=user.email, password="wrong-password"))
     assert error.value.status_code == 401
 
 
-def test_logout_revokes_token() -> None:
+def test_logout_revokes_token(db_session) -> None:
+    db_session.add(User(user_id=12, name="Recruiter", email="r12@example.com", password_hash=hash_password("pw"), user_type="recruiter"))
+    db_session.commit()
     token = create_access_token(12, "recruiter")
-    assert decode_access_token(token)["sub"] == "12"
-    revoke_access_token(token)
+    assert decode_access_token(token, db=db_session)["sub"] == "12"
+    revoke_access_token(token, db_session)
     with pytest.raises(HTTPException) as error:
-        decode_access_token(token)
+        decode_access_token(token, db=db_session)
     assert error.value.status_code == 401
 
 

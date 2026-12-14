@@ -22,11 +22,14 @@ pydantic-settings
 python-dotenv
 
 # AI / Resume Processing
+groq
 
+# LiveKit backend dispatch and token creation
+livekit==1.2.1
+livekit-api==2.0.1
 
 # Utilities
 httpx
 python-multipart
 pypdf
 python-docx
-groq

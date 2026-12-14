@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, mo
 
 InterviewType = Literal["technical", "behavioral", "mixed", "custom"]
 QuestionSource = Literal["recruiter", "ai_generated"]
+QuestionStyle = Literal["standard", "simple"]
 Speaker = Literal["agent", "candidate"]
 InterviewActionType = Literal["ask", "follow_up", "clarify", "next_question", "end"]
 Recommendation = Literal["strongly_recommend", "recommend", "neutral", "not_recommend"]
@@ -67,6 +68,7 @@ class InterviewConfig(BaseModel):
     recruiter_questions: list[str] = Field(default_factory=list, max_length=100)
     topics: list[str] = Field(default_factory=list, max_length=100)
     candidate_context: CandidateContext | None = None
+    question_style: QuestionStyle = "standard"
 
     _validate_recruiter_questions = field_validator("recruiter_questions")(_validate_non_blank)
     _validate_topics = field_validator("topics")(_validate_non_blank)
@@ -182,6 +184,13 @@ class LiveKitStartResponse(BaseModel):
     livekit_url: str
     room_name: str
     participant_token: str
+
+
+class PublicInterviewStartResponse(LiveKitStartResponse):
+    """Credentials for a no-account, resume-driven practice interview."""
+
+    interview_id: int = Field(ge=1)
+    question_count: int = Field(ge=1)
 
 
 class LiveKitWebhookResponse(BaseModel):

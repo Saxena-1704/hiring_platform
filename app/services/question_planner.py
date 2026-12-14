@@ -1,6 +1,7 @@
 """Question planning independent of interview execution and persistence."""
 
 import json
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from typing import Any
@@ -11,9 +12,58 @@ from pydantic import ValidationError
 from app.config import get_settings
 from app.schemas.interview import InterviewConfig, QuestionPlan, QuestionPlanItem
 
+logger = logging.getLogger(__name__)
+
 
 class QuestionPlanningError(RuntimeError):
     """Raised when a question provider cannot produce a valid plan fragment."""
+
+
+_SIMPLE_QUESTION_BANNED_PHRASES = (
+    "workflow",
+    "architecture",
+    "pipeline",
+    "implementation",
+    "implemented",
+    "trade-off",
+    "tradeoff",
+    "metrics",
+    "end-to-end",
+    "walk me through",
+    "walk us through",
+    "how did you build",
+    "how do you build",
+    "orchestrat",
+    "multi-agent",
+    "project",
+    "experience",
+    "how ",
+    "why ",
+    "difference",
+    "explain",
+    "describe",
+)
+_SIMPLE_QUESTION_MULTIPART_MARKERS = (
+    " and how ",
+    " and why ",
+    " and what ",
+    " and describe ",
+    " and explain ",
+    " including ",
+    " as well as ",
+)
+_SIMPLE_FALLBACK_TECHNOLOGIES = (
+    "an API",
+    "a database",
+    "Git",
+    "JSON",
+    "HTTP",
+    "an embedding",
+    "a vector database",
+    "JWT",
+    "prompt engineering",
+    "an LLM",
+)
 
 
 class QuestionGenerator(ABC):
@@ -78,6 +128,16 @@ class GroqQuestionGenerator(QuestionGenerator):
         if count <= 0:
             return []
 
+        logger.info(
+            "Groq question request: model=%s style=%s count=%s candidate_context=%s skills=%s project_details=%s",
+            self.model,
+            config.question_style,
+            count,
+            config.candidate_context is not None,
+            len(config.candidate_context.skills) if config.candidate_context is not None else 0,
+            len(config.candidate_context.project_details) if config.candidate_context is not None else 0,
+        )
+
         schema = {
             "questions": [
                 {
@@ -91,19 +151,36 @@ class GroqQuestionGenerator(QuestionGenerator):
                 }
             ]
         }
+        if config.question_style == "simple":
+            system_prompt = (
+                "You write very easy practice interview questions for a specific candidate. "
+                "Use only technologies named in the resume context below; never invent experience, employers, or skills. "
+                f"Return exactly {count} question(s) as one JSON object matching this shape: {schema}. "
+                "Set source to 'ai_generated'. Do not duplicate recruiter questions. "
+                "Each question must be a short definition or usage question about exactly one technology, "
+                "starting with 'What is', 'What are', 'What does', or 'What do'. "
+                "Good examples: 'What is FastAPI?' and 'What is JWT used for?'. "
+                "Keep every question between 3 and 18 words with exactly one question mark. "
+                "Do not ask about projects, experience, workflows, architecture, design, implementation, pipelines, "
+                "trade-offs, metrics, or how the candidate built something. "
+                "Do not combine multiple technologies or multiple questions. "
+                "Use each technology only once. Keep expected_answer_topics to 1-3 short items."
+            )
+        else:
+            system_prompt = (
+                "You write interview questions for a specific candidate. "
+                "Use only facts supplied below; never invent experience, employers, or skills. "
+                f"Return exactly {count} question(s) as one JSON object matching this shape: {schema}. "
+                "Set source to 'ai_generated'. Do not duplicate recruiter questions. "
+                "Ask concrete questions that probe how the candidate built/implemented things and how technologies work. "
+                "When resume context is available, include at least one question grounded in a named project/role from the resume "
+                "and at least one technical fundamentals/how-it-works or why-this-choice question relevant to the job/skills. "
+                "Include expected_answer_topics that name the key concepts/technologies to listen for."
+            )
         messages = [
             {
                 "role": "system",
-                "content": (
-                    "You write interview questions for a specific candidate. "
-                    "Use only facts supplied below; never invent experience, employers, or skills. "
-                    f"Return exactly {count} question(s) as one JSON object matching this shape: {schema}. "
-                    "Set source to 'ai_generated'. Do not duplicate recruiter questions. "
-                    "Ask concrete questions that probe how the candidate built/implemented things and how technologies work. "
-                    "When resume context is available, include at least one question grounded in a named project/role from the resume "
-                    "and at least one technical fundamentals/how-it-works or why-this-choice question relevant to the job/skills. "
-                    "Include expected_answer_topics that name the key concepts/technologies to listen for."
-                ),
+                "content": system_prompt,
             },
             {
                 "role": "user",
@@ -119,6 +196,7 @@ class GroqQuestionGenerator(QuestionGenerator):
         content = completion.choices[0].message.content
         if not content:
             raise QuestionPlanningError("Groq returned an empty question response")
+        logger.info("Groq question response received: model=%s response_chars=%s", self.model, len(content))
         try:
             payload = json.loads(content)
         except json.JSONDecodeError as exc:
@@ -137,9 +215,13 @@ class GroqQuestionGenerator(QuestionGenerator):
             values.setdefault("sequence", index)
             values.setdefault("evaluation_criteria", [])
             try:
-                questions.append(QuestionPlanItem.model_validate(values))
+                question = QuestionPlanItem.model_validate(values)
             except ValidationError as exc:
                 raise QuestionPlanningError("Groq returned an invalid question") from exc
+            if config.question_style == "simple":
+                _validate_simple_question(question.text)
+            questions.append(question)
+        logger.info("Groq question response accepted: model=%s question_count=%s", self.model, len(questions))
         return questions
 
 
@@ -239,6 +321,13 @@ def _question_generation_prompt(config: InterviewConfig, count: int) -> str:
         f"Duration: {config.duration_minutes} minutes.",
         f"Job title: {job.title}.",
     ]
+    if config.question_style == "simple":
+        lines.append("Question style: easy definition or usage questions only.")
+        lines.append(
+            "Ask only 'What is X?' or 'What is X used for?' questions about technologies "
+            "listed in the resume. Do not ask about projects, workflows, architecture, "
+            "implementation, trade-offs, or multiple technologies."
+        )
     if job.description:
         lines.append(f"Job description: {job.description}")
     if requirements:
@@ -248,8 +337,41 @@ def _question_generation_prompt(config: InterviewConfig, count: int) -> str:
     if config.recruiter_questions:
         lines.append("Do not duplicate these recruiter questions: " + " | ".join(config.recruiter_questions))
     lines.append("Candidate context (only use what is provided):")
-    lines.append(_candidate_context_prompt(config))
+    if config.question_style == "simple":
+        lines.append(_simple_candidate_context_prompt(config))
+    else:
+        lines.append(_candidate_context_prompt(config))
     return "\n".join(lines)
+
+
+def _simple_candidate_context_prompt(config: InterviewConfig) -> str:
+    candidate = config.candidate_context
+    if candidate is None:
+        return "No candidate context is available. Use basic technologies such as an API or a database."
+    parts: list[str] = []
+    if candidate.professional_summary:
+        parts.append(f"Summary: {candidate.professional_summary}")
+    technologies = _resume_technologies(config)
+    if technologies:
+        parts.append("Resume technologies: " + ", ".join(technologies[:15]))
+    elif candidate.projects:
+        parts.append(f"Projects: {'; '.join(candidate.projects[:3])}")
+    if not parts:
+        return "No technologies were detected. Use basic technologies such as an API or a database."
+    return "\n".join(parts)
+
+
+def _resume_technologies(config: InterviewConfig) -> list[str]:
+    candidate = config.candidate_context
+    if candidate is None:
+        return []
+    technologies: list[str] = list(candidate.skills)
+    for detail in candidate.project_details:
+        for part in detail.split("|"):
+            label, separator, value = part.partition(":")
+            if separator and label.strip().casefold() == "stack":
+                technologies.extend(item.strip() for item in value.split(","))
+    return _unique(item for item in technologies if item and item.strip())
 
 
 def _candidate_context_prompt(config: InterviewConfig) -> str:
@@ -294,6 +416,9 @@ def _planning_topics(config: InterviewConfig) -> list[str]:
 
 
 def _rule_based_templates(config: InterviewConfig) -> list[dict[str, Any]]:
+    if config.question_style == "simple":
+        return _simple_rule_based_templates(config)
+
     templates: list[dict[str, Any]] = []
     candidate = config.candidate_context
     if candidate is not None:
@@ -350,6 +475,54 @@ def _rule_based_templates(config: InterviewConfig) -> list[dict[str, Any]]:
             "evaluation_criteria": ["Gives a concrete, role-relevant answer."],
         })
     return _unique_templates(templates)
+
+
+def _simple_rule_based_templates(config: InterviewConfig) -> list[dict[str, Any]]:
+    templates: list[dict[str, Any]] = []
+    technologies = _resume_technologies(config)
+    logger.info(
+        "Simple rule-based templates: resume_technology_count=%s default_technology_count=%s",
+        len(technologies),
+        len(_SIMPLE_FALLBACK_TECHNOLOGIES),
+    )
+    for topic in technologies:
+        templates.append(_simple_technology_template(topic, "definition"))
+        templates.append(_simple_technology_template(topic, "usage"))
+    for topic in _SIMPLE_FALLBACK_TECHNOLOGIES:
+        templates.append(_simple_technology_template(topic, "definition"))
+        templates.append(_simple_technology_template(topic, "usage"))
+    return _unique_templates(templates)
+
+
+def _simple_technology_template(topic: str, kind: str) -> dict[str, Any]:
+    clean = topic.strip()
+    if kind == "usage":
+        text = f"What is {clean} used for?"
+        topic_name = "usage"
+    else:
+        text = f"What is {clean}?"
+        topic_name = "definition"
+    return {
+        "text": text,
+        "competency": clean,
+        "expected_answer_topics": [clean, topic_name],
+        "evaluation_criteria": [f"Explains the {topic_name} of {clean} simply and accurately."],
+    }
+
+
+def _validate_simple_question(text: str) -> None:
+    clean = " ".join(text.split())
+    lowered = f" {clean.casefold()} "
+    if not 3 <= len(clean.split()) <= 22:
+        raise QuestionPlanningError("Simple questions must be between 3 and 22 words")
+    if clean.count("?") != 1:
+        raise QuestionPlanningError("Simple questions must contain exactly one question mark")
+    if not clean.casefold().startswith(("what is ", "what are ", "what does ", "what do ")):
+        raise QuestionPlanningError("Simple questions must ask what a technology is or what it is used for")
+    if any(phrase in lowered for phrase in _SIMPLE_QUESTION_BANNED_PHRASES):
+        raise QuestionPlanningError("Simple questions must not ask about workflows, projects, or implementation")
+    if any(marker in lowered for marker in _SIMPLE_QUESTION_MULTIPART_MARKERS):
+        raise QuestionPlanningError("Simple questions must ask about one thing at a time")
 
 
 def _technical_how_question(topic: str) -> dict[str, Any]:

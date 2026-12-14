@@ -3,9 +3,15 @@
 import json
 from datetime import datetime, timezone
 
+import pytest
+
 from app.schemas.interview import QuestionPlan, QuestionPlanItem
 from livekit.agents import Agent, AgentTask
 
+pytest.importorskip(
+    "livekit_agent.entrypoint",
+    reason="The LiveKit agent now lives in the standalone interviewer_livekit_agent repository",
+)
 from livekit_agent.entrypoint import agent_from_room_metadata
 from livekit_agent.interviewer import (
     InterviewAgent,

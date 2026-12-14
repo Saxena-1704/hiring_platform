@@ -35,12 +35,14 @@ EXPECTED_TABLES = {
     "interviews",
     "interview_transcripts",
     "evaluations",
+    "revoked_tokens",
+    "rate_limit_buckets",
 }
 
 
-def test_all_models_register_exactly_thirteen_tables() -> None:
+def test_all_models_register_expected_tables() -> None:
     assert set(Base.metadata.tables) == EXPECTED_TABLES
-    assert len(Base.metadata.tables) == 13
+    assert len(Base.metadata.tables) == 15
 
 
 def test_all_models_and_relationships_configure() -> None:
