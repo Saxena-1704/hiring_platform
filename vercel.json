@@ -3,10 +3,13 @@
   "functions": {
     "api/index.py": {
       "maxDuration": 300,
-      "includeFiles": ["frontend/dist/**"]
+      "includeFiles": "frontend/dist/**"
     }
   },
   "routes": [
-    { "src": "/(.*)", "dest": "api/index.py" }
+    {
+      "src": "/(.*)",
+      "dest": "api/index.py"
+    }
   ]
 }
