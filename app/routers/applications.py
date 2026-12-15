@@ -17,6 +17,7 @@ from app.schemas.application import (
     BulkApplicationCreate, BulkApplicationResponse, CandidateApplicationResponse,
     InvitationAcceptance, RecruiterApplicationResponse,
 )
+from app.models.resume import ResumeParseRun
 from app.schemas.resume import ParsedResumeResponse, ResumeParseRunResponse, ResumeParsingStatusResponse
 from app.services.resume_service import ResumeService
 from app.services.application_service import (
