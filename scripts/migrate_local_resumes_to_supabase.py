@@ -14,6 +14,7 @@ from sqlalchemy import select
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models.resume import Resume
+from app.services.storage.local_storage import LocalFileStorage
 from app.services.storage.supabase_storage import SupabaseStorage
 from app.utils.file_handler import ResumeStorage
 
@@ -28,7 +29,7 @@ class MigrationItem:
 
 def migrate(*, apply: bool = False) -> dict:
     settings = get_settings()
-    local = ResumeStorage()
+    local = ResumeStorage(backend=LocalFileStorage(settings.resume_storage_dir))
     remote = SupabaseStorage.from_settings(settings)
     report: list[MigrationItem] = []
     db = SessionLocal()

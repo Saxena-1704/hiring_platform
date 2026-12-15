@@ -42,12 +42,15 @@ class ResumeStorage:
         settings = get_settings()
         self.root = Path(root or settings.resume_storage_dir).resolve()
         self.max_size = max_size or settings.resume_max_file_size
-        self.root.mkdir(parents=True, exist_ok=True)
         self.backend = backend or self._default_backend(settings)
 
     def _default_backend(self, settings) -> BaseStorage:
         if settings.supabase_url and settings.supabase_service_role_key:
             return SupabaseStorage.from_settings(settings)
+        if settings.is_serverless():
+            raise RuntimeError(
+                "Resume storage requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in serverless deployments"
+            )
         return LocalFileStorage(self.root)
 
     @classmethod
